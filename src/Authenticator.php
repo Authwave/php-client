@@ -16,6 +16,9 @@ use Gt\Logger\Log;
 use GT\Session\SessionContainer;
 use Psr\Http\Message\UriInterface;
 
+/**
+ * Handles login/logout and enforces the encrypted session policy locally.
+ */
 class Authenticator {
 	const SESSION_STORE_KEY = "AUTHWAVE_CONSUMER_SESSION";
 	const RESPONSE_QUERY_PARAMETER = "AUTHWAVE_RESPONSE_DATA";
@@ -32,8 +35,7 @@ class Authenticator {
 	private ?UriInterface $returnUri = null;
 	private readonly ?Closure $onAuthenticated;
 	private readonly ?Closure $onDeleted;
-	private readonly string $deploymentId;
-	private readonly string $secret;
+	private readonly ClientKey $clientKey;
 
 	public function __construct(
 		string $clientKey,
@@ -43,16 +45,16 @@ class Authenticator {
 		private ?RedirectHandler $redirectHandler = null,
 		?callable $onAuthenticated = null,
 		?callable $onDeleted = null,
+		private readonly SessionActivity $sessionActivity = SessionActivity::INTERACTIVE,
 	) {
+		$this->clientKey = new ClientKey($clientKey);
+
 		$this->onAuthenticated = is_null($onAuthenticated)
 			? null
 			: $onAuthenticated(...);
 		$this->onDeleted = $onDeleted === null
 			? null
 			: $onDeleted(...);
-
-		$this->deploymentId = substr($clientKey, 0, strrpos($clientKey, "_"));
-		$this->secret = substr(strrchr($clientKey, "_"), 1);
 
 		$this->currentUriPath = is_string($currentUriPath) ? new Uri($currentUriPath) : $currentUriPath;
 
@@ -67,7 +69,8 @@ class Authenticator {
 
 			try {
 				$responseData = $this->sessionData->getData();
-				if($responseData instanceof UserResponseData) {
+				if($responseData instanceof UserResponseData && $this->validSession()) {
+					$this->session->set(SessionData::class, $this->sessionData);
 					$this->user = new User(
 						$responseData->getId(),
 						$responseData->getEmail(),
@@ -95,7 +98,7 @@ class Authenticator {
 
 		if(is_null($token)) {
 			Log::debug("Created new CONSUMER token");
-			$token = new Token($this->secret);
+			$token = new Token($this->clientKey->secret);
 		}
 
 		$loginUri = $this->getLoginUri($token);
@@ -120,7 +123,7 @@ class Authenticator {
 			return;
 		}
 
-		$token ??= new Token($this->secret);
+		$token ??= new Token($this->clientKey->secret);
 		$redirectTo ??= $this->returnUri;
 		$this->redirectHandler->redirect(
 			$this->getLogoutUri(
@@ -134,7 +137,7 @@ class Authenticator {
 
 	public function fakeLogin(string $userId, ?string $email = null, string $redirectTo = "/"):void {
 		$secretIv = new InitVector();
-		$token = new Token($this->secret, $secretIv);
+		$token = new Token($this->clientKey->secret, $secretIv);
 		$sessionData = new SessionData($token);
 		$this->session->set(SessionData::class, $sessionData);
 
@@ -156,7 +159,7 @@ class Authenticator {
 			$secretIv,
 		);
 
-		$cipherText = $message->encrypt(new Key($this->secret));
+		$cipherText = $message->encrypt(new Key($this->clientKey->secret));
 		$queryString = http_build_query([
 			"AUTHWAVE_RESPONSE_DATA" => (string)$cipherText,
 		]);
@@ -190,7 +193,7 @@ class Authenticator {
 		return new LoginUri(
 			$token,
 			(string)($this->returnUri ?? $this->currentUriPath),
-			$this->deploymentId,
+			$this->clientKey->deploymentId,
 			$this->authwaveHost,
 		);
 	}
@@ -202,7 +205,7 @@ class Authenticator {
 		return new LogoutUri(
 			$token,
 			(string)($this->returnUri ?? $this->currentUriPath),
-			$this->deploymentId,
+			$this->clientKey->deploymentId,
 			$this->authwaveHost,
 			$redirectTo,
 		);
@@ -253,8 +256,8 @@ class Authenticator {
 			throw new InvalidUserDataSerializationException("User change notifications require cipher and IV strings.");
 		}
 
-		$token = new Token($this->secret);
-		$data = $token->decodeUserChange($cipher, $vector, $this->deploymentId, $action);
+		$token = new Token($this->clientKey->secret);
+		$data = $token->decodeUserChange($cipher, $vector, $this->clientKey->deploymentId, $action);
 		$this->currentUriPath = (new Uri((string)$this->currentUriPath))
 			->withoutQueryValue($queryKey)
 			->withoutQueryValue($vectorKey);
@@ -280,6 +283,15 @@ class Authenticator {
 		($this->onDeleted)($user);
 	}
 
+	private function validSession():bool {
+		$valid = $this->sessionData->validateActivity($this->sessionActivity === SessionActivity::INTERACTIVE);
+		if(!$valid) {
+			$this->session->remove(SessionData::class);
+			unset($this->user, $this->sessionData);
+		}
+		return $valid;
+	}
+
 	private function completeAuth():void {
 		$queryData = $this->getQueryData();
 
@@ -292,25 +304,28 @@ class Authenticator {
 			return;
 		}
 
+		// A callback belongs to one pending authentication. Replaying it must not reset timers.
+		if($this->sessionData->hasAuthenticatedData()) {
+			$this->tidyResponseData($this->sessionData->getReturnQuery());
+			return;
+		}
+
 		$token = $this->sessionData->getToken();
 		$returnQuery = $this->sessionData->getReturnQuery();
-		$secretSessionIv = $token->getSecretIv();
-		$encrypted = new EncryptedMessage($queryData, $secretSessionIv);
-		$key = new Key($this->secret);
-		$decrypted = $encrypted->decrypt($key);
-		$data = json_decode($decrypted);
-		$userData = new UserResponseData(
-			$data->{"id"},
-			$data->{"email"},
-		);
+		$userData = $this->decodeUserData($queryData, $token);
+		$wasInvoked = $this->sessionData->hasInvokedAuthenticationCallback();
+		$this->sessionData = new SessionData($token, $userData, $returnQuery);
+		if(!$this->validSession()) {
+			unset($this->user);
+			$this->tidyResponseData($returnQuery);
+			return;
+		}
+
 		$this->user = new User(
 			$userData->getId(),
 			$userData->getEmail(),
 		);
-		$wasInvoked = $this->sessionData
-			->hasInvokedAuthenticationCallback();
-
-		$newSessionData = new SessionData($token, $userData, $returnQuery);
+		$newSessionData = $this->sessionData;
 		if($wasInvoked || isset($this->onAuthenticated)) {
 			$newSessionData->markAuthenticationCallbackInvoked();
 		}
@@ -331,6 +346,24 @@ class Authenticator {
 
 		$this->redirectHandler->redirect(
 			$redirectUri->withoutQueryValue(self::RESPONSE_QUERY_PARAMETER)
+		);
+	}
+
+	private function decodeUserData(string $queryData, Token $token):UserResponseData {
+		$secretSessionIv = $token->getSecretIv();
+		$encrypted = new EncryptedMessage($queryData, $secretSessionIv);
+		$key = new Key($this->clientKey->secret);
+		$decrypted = $encrypted->decrypt($key);
+		$data = json_decode($decrypted);
+
+		return new UserResponseData(
+			$data->{"id"},
+			$data->{"email"},
+			sessionId: $data->sessionId ?? null,
+			expiresAt: $data->expiresAt ?? null,
+			maximumLifetimeMinutes: $data->maximumLifetimeMinutes ?? 0,
+			idleTimeoutMinutes: $data->idleTimeoutMinutes ?? 0,
+			authenticatedAt: $data->authenticatedAt ?? 0,
 		);
 	}
 

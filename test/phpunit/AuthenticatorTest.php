@@ -3,6 +3,9 @@ namespace Authwave\Test;
 
 use Authwave\Authenticator;
 use Authwave\AuthUser;
+use Authwave\InvalidClientKeyException;
+use GT\Session\SessionContainer;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Authwave\NotLoggedInException;
 use Authwave\ProviderUri\BaseProviderUri;
 use Authwave\ProviderUri\LoginUri;
@@ -22,6 +25,95 @@ use Psr\Http\Message\UriInterface;
 
 #[AllowMockObjectsWithoutExpectations]
 class AuthenticatorTest extends TestCase {
+	public function testExpiredCallbackCannotRestartLocalIdleTimers():void {
+		$secret = str_repeat("s", 32);
+		$token = new Token($secret);
+		$data = new UserResponseData("user", "user@example.test", sessionId: "session", expiresAt: 0,
+			idleTimeoutMinutes: 1, authenticatedAt: time() - 120);
+		$session = $this->createMock(SessionContainer::class);
+		$session->method("get")->willReturn(new SessionData($token, $data));
+		$session->expects(self::once())->method("remove")->with(SessionData::class);
+		$message = new \GT\Cipher\Message\PlainTextMessage(json_encode([
+			"id" => "user", "email" => "user@example.test", "sessionId" => "session", "expiresAt" => 0,
+			"idleTimeoutMinutes" => 1, "authenticatedAt" => time() - 120,
+		]), $token->getSecretIv());
+		$cipher = $message->encrypt(new \GT\Cipher\Key($secret));
+		$redirect = $this->createMock(RedirectHandler::class);
+		$redirect->expects(self::once())->method("redirect");
+		$sut = new Authenticator("deployment_" . $secret,
+			"/?" . http_build_query(["AUTHWAVE_RESPONSE_DATA" => (string)$cipher]),
+			authwaveHost: "http://127.0.0.1:1", session: $session, redirectHandler: $redirect,
+			onAuthenticated: function():void { self::fail("An expired callback must not authenticate."); });
+		self::assertFalse($sut->isLoggedIn());
+	}
+
+	#[DataProvider("localSessions")]
+	public function testCachedAuthenticationUsesLocalTimeoutsWithoutTheProvider(int $maximum,
+		int $idle, int $age, bool $expected):void {
+		$secret = str_repeat("s", 32);
+		$data = new UserResponseData("user", "user@example.test", sessionId: "session", expiresAt: 0,
+			maximumLifetimeMinutes: $maximum, idleTimeoutMinutes: $idle, authenticatedAt: time() - $age);
+		$session = $this->createMock(SessionContainer::class);
+		$session->method("get")->willReturn(new SessionData(new Token($secret), $data));
+		$session->expects($expected ? self::never() : self::once())->method("remove");
+		$sut = new Authenticator("deployment_" . $secret, "/", authwaveHost: "http://127.0.0.1:1",
+			session: $session, sessionActivity: \Authwave\SessionActivity::BACKGROUND);
+		self::assertSame($expected, $sut->isLoggedIn());
+	}
+
+	public static function localSessions():iterable {
+		yield "unlimited" => [0, 0, 86400, true];
+		yield "lifetime elapsed" => [1, 0, 120, false];
+		yield "idle elapsed" => [0, 1, 120, false];
+		yield "both active" => [30, 15, 60, true];
+	}
+
+	public function testEncryptedCallbackCarriesTimeoutPolicyWithoutContactingProvider():void {
+		$secret = str_repeat("s", 32);
+		$token = new Token($secret);
+		$state = new SessionData($token);
+		$session = $this->createMock(SessionContainer::class);
+		$session->method("get")->willReturnCallback(function()use(&$state) { return $state; });
+		$session->method("set")->willReturnCallback(function(string $key, $value)use(&$state):void { $state = $value; });
+		$session->expects(self::never())->method("remove");
+		$message = new \GT\Cipher\Message\PlainTextMessage(json_encode([
+			"id" => "user", "email" => "user@example.test", "sessionId" => "session", "expiresAt" => 0,
+			"maximumLifetimeMinutes" => 0, "idleTimeoutMinutes" => 300, "authenticatedAt" => time(),
+		]), $token->getSecretIv());
+		$cipher = $message->encrypt(new \GT\Cipher\Key($secret));
+		$redirect = $this->createStub(RedirectHandler::class);
+		$sut = new Authenticator("deployment_" . $secret,
+			"/?" . http_build_query(["AUTHWAVE_RESPONSE_DATA" => (string)$cipher]),
+			authwaveHost: "http://127.0.0.1:1", session: $session, redirectHandler: $redirect);
+		self::assertTrue($sut->isLoggedIn());
+		self::assertSame(300, $state->getData()->idleTimeoutMinutes);
+		$restored = new Authenticator("deployment_" . $secret, "/", authwaveHost: "http://127.0.0.1:1", session: $session);
+		self::assertTrue($restored->isLoggedIn());
+	}
+
+	#[DataProvider("invalidClientKeys")]
+	public function testConstruct_rejectsInvalidClientKeyBeforeSessionAccess(string $clientKey):void {
+		$session = self::createMock(SessionContainer::class);
+		$session->expects(self::never())->method("get");
+
+		self::expectException(InvalidClientKeyException::class);
+		self::expectExceptionMessage(
+			"Authwave client key is missing or invalid. Configure the complete client key supplied for your deployment.",
+		);
+		$sut = new Authenticator($clientKey, "/", session: $session);
+	}
+
+	/** @return iterable<string, array{string}> */
+	public static function invalidClientKeys():iterable {
+		yield "missing" => [""];
+		yield "whitespace" => [" \t\n"];
+		yield "missing separator" => [str_repeat("s", 32)];
+		yield "missing deployment" => ["_" . str_repeat("s", 32)];
+		yield "missing secret" => ["DEPLOYMENT_example_"];
+		yield "short secret" => ["DEPLOYMENT_example_" . str_repeat("s", 31)];
+		yield "long secret" => ["DEPLOYMENT_example_" . str_repeat("s", 33)];
+	}
+
 	#[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
 	#[\PHPUnit\Framework\Attributes\PreserveGlobalState(false)]
 	public function testConstruct_notificationUriDoesNotReadProtectedGlobals():void {
@@ -109,7 +201,7 @@ class AuthenticatorTest extends TestCase {
 	public function testConstruct_withoutStartedSessionThrows() {
 		self::expectException(SessionNotStartedException::class);
 		new Authenticator(
-			"test-key",
+			"deployment_" . str_repeat("s", 32),
 			"/"
 		);
 	}
@@ -117,7 +209,7 @@ class AuthenticatorTest extends TestCase {
 	public function testIsLoggedIn_falseWithoutSessionData() {
 		$_SESSION = [];
 		$sut = new Authenticator(
-			"test-key",
+			"deployment_" . str_repeat("s", 32),
 			"/"
 		);
 		self::assertFalse($sut->isLoggedIn());
@@ -126,6 +218,7 @@ class AuthenticatorTest extends TestCase {
 	public function testIsLoggedIn_trueWithSessionData() {
 		$userData = self::createMock(UserResponseData::class);
 		$sessionData = self::createMock(SessionData::class);
+		$sessionData->method("validateActivity")->willReturn(true);
 		$sessionData->expects(self::once())
 			->method("getData")
 			->willReturn($userData);
@@ -136,7 +229,7 @@ class AuthenticatorTest extends TestCase {
 		];
 
 		$sut = new Authenticator(
-			"test-key",
+			"deployment_" . str_repeat("s", 32),
 			"/"
 		);
 		self::assertTrue($sut->isLoggedIn());
@@ -170,7 +263,7 @@ class AuthenticatorTest extends TestCase {
 		$_SESSION = [];
 
 		$deploymentId = uniqid("deployment-");
-		$key = $deploymentId . "_secret";
+		$key = $deploymentId . "_" . str_repeat("s", 32);
 		$currentPath = uniqid("/path/") . "?signup=free";
 
 		$cipherString = "example-cipher";
@@ -221,6 +314,7 @@ class AuthenticatorTest extends TestCase {
 		$userData->method("getId")
 			->willReturn($exampleId);
 		$sessionData = self::createMock(SessionData::class);
+		$sessionData->method("validateActivity")->willReturn(true);
 		$sessionData->method("getData")
 			->willReturn($userData);
 
@@ -228,7 +322,7 @@ class AuthenticatorTest extends TestCase {
 			SessionData::class => $sessionData,
 		];
 		$sut = new Authenticator(
-			"test-key",
+			"deployment_" . str_repeat("s", 32),
 			"/"
 		);
 		self::assertEquals($exampleId, $sut->getAuthUser()->id);
@@ -237,7 +331,7 @@ class AuthenticatorTest extends TestCase {
 	public function testGetAuthUser_throwsWhenNotLoggedIn() {
 		$_SESSION = [];
 		$sut = new Authenticator(
-			"test-key",
+			"deployment_" . str_repeat("s", 32),
 			"/"
 		);
 		self::expectException(NotLoggedInException::class);
@@ -251,6 +345,7 @@ class AuthenticatorTest extends TestCase {
 		$userData->method("getEmail")
 			->willReturn($expectedEmail);
 		$sessionData = self::createMock(SessionData::class);
+		$sessionData->method("validateActivity")->willReturn(true);
 		$sessionData->method("getData")
 			->willReturn($userData);
 
@@ -258,7 +353,7 @@ class AuthenticatorTest extends TestCase {
 			SessionData::class => $sessionData,
 		];
 		$sut = new Authenticator(
-			"test-key",
+			"deployment_" . str_repeat("s", 32),
 			"/"
 		);
 		self::assertEquals($expectedEmail, $sut->getAuthUser()->email);
@@ -316,7 +411,7 @@ class AuthenticatorTest extends TestCase {
 		$_SESSION = [];
 
 		new Authenticator(
-			"test-key",
+			"deployment_" . str_repeat("s", 32),
 			"/example-path/?filter=something",
 			LoginUri::DEFAULT_BASE_REMOTE_URI,
 			null,
@@ -329,7 +424,7 @@ class AuthenticatorTest extends TestCase {
 		$currentUriPath = self::createStub(UriInterface::class);
 		$currentUriPath->method("__toString")->willReturn("/psr-path");
 		$currentUriPath->method("getQuery")->willReturn("");
-		$sut = new Authenticator("deployment_secret", $currentUriPath);
+		$sut = new Authenticator("deployment_" . str_repeat("s", 32), $currentUriPath);
 		$token = self::createStub(Token::class);
 		$token->method("generateRequestCipher")->willReturn(self::createStub(CipherText::class));
 		$token->method("getIv")->willReturn(self::createStub(InitVector::class));
@@ -344,7 +439,7 @@ class AuthenticatorTest extends TestCase {
 
 	public function testSetReturnUri_overridesLoginReturnLocation():void {
 		$_SESSION = [];
-		$sut = new Authenticator("deployment_secret", "/current-path");
+		$sut = new Authenticator("deployment_" . str_repeat("s", 32), "/current-path");
 		$sut->setReturnUri("/after-login?source=authwave");
 		$token = self::createStub(Token::class);
 		$token->method("generateRequestCipher")->willReturn(self::createStub(CipherText::class));
@@ -361,7 +456,7 @@ class AuthenticatorTest extends TestCase {
 	public function testGetAdminUri() {
 		$_SESSION = [];
 		$auth = new Authenticator(
-			"test-key",
+			"deployment_" . str_repeat("s", 32),
 			"/example-path",
 			BaseProviderUri::DEFAULT_BASE_REMOTE_URI
 		);
@@ -381,7 +476,7 @@ class AuthenticatorTest extends TestCase {
 		$redirectHandler = self::createStub(RedirectHandler::class);
 		self::expectException(NotLoggedInException::class);
 		$sut = new Authenticator(
-			"test-key",
+			"deployment_" . str_repeat("s", 32),
 			$currentUri,
 			LoginUri::DEFAULT_BASE_REMOTE_URI,
 			null,
@@ -427,6 +522,7 @@ class AuthenticatorTest extends TestCase {
 			->willReturn($iv);
 
 		$sessionData = self::createMock(SessionData::class);
+		$sessionData->method("validateActivity")->willReturn(true);
 		$sessionData->method("getToken")
 			->willReturn($token);
 		$sessionData->method("getReturnQuery")->willReturn("filter=original");
@@ -517,6 +613,7 @@ class AuthenticatorTest extends TestCase {
 
 	public function testLogin_alreadyLoggedIn() {
 		$sessionData = self::createMock(SessionData::class);
+		$sessionData->method("validateActivity")->willReturn(true);
 		$sessionData->method("getData")
 			->willReturn(self::createMock(UserResponseData::class));
 		$_SESSION = [
@@ -528,7 +625,7 @@ class AuthenticatorTest extends TestCase {
 			->method("redirect");
 
 		$sut = new Authenticator(
-			"test-key",
+			"deployment_" . str_repeat("s", 32),
 			"/",
 			LoginUri::DEFAULT_BASE_REMOTE_URI,
 			null,
@@ -552,6 +649,7 @@ class AuthenticatorTest extends TestCase {
 
 	public function testLogout_usesLogoutUri() {
 		$sessionData = self::createMock(SessionData::class);
+		$sessionData->method("validateActivity")->willReturn(true);
 		$_SESSION = [
 			SessionData::class => $sessionData
 		];
@@ -573,7 +671,7 @@ class AuthenticatorTest extends TestCase {
 			}));
 
 		$sut = new Authenticator(
-			"test-key",
+			"deployment_" . str_repeat("s", 32),
 			"/",
 			LoginUri::DEFAULT_BASE_REMOTE_URI,
 			null,
@@ -668,7 +766,7 @@ class AuthenticatorTest extends TestCase {
 			->with(self::isInstanceOf(UriInterface::class));
 
 		$sut = new Authenticator(
-			"test-key",
+			"deployment_" . str_repeat("s", 32),
 			"https://example.com/current/path?old=value",
 			LoginUri::DEFAULT_BASE_REMOTE_URI,
 			null,
@@ -720,7 +818,7 @@ class AuthenticatorTest extends TestCase {
 			));
 
 		$sut = new Authenticator(
-			"test-key",
+			"deployment_" . str_repeat("s", 32),
 			"/",
 			LoginUri::DEFAULT_BASE_REMOTE_URI,
 			null,
@@ -754,7 +852,7 @@ class AuthenticatorTest extends TestCase {
 			));
 
 		$sut = new Authenticator(
-			"test-key",
+			"deployment_" . str_repeat("s", 32),
 			"/",
 			"http://localhost:8081",
 			null,

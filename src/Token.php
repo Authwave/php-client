@@ -127,6 +127,11 @@ class Token {
 		return new UserResponseData(
 			$id,
 			$data->email,
+			sessionId: $data->sessionId ?? null,
+			expiresAt: $data->expiresAt ?? null,
+			maximumLifetimeMinutes: $data->maximumLifetimeMinutes ?? 0,
+			idleTimeoutMinutes: $data->idleTimeoutMinutes ?? 0,
+			authenticatedAt: $data->authenticatedAt ?? 0,
 		);
 	}
 }

@@ -25,7 +25,7 @@ class LoginUri extends BaseProviderUri {
 	) {
 		$baseRemoteUri = $this->normaliseBaseUri($baseRemoteUri);
 		parent::__construct($baseRemoteUri);
-		$message = ["action" => "login"];
+		$message = ["action" => "login", "sessionManagement" => "2"];
 		if($returnQuery = parse_url($currentPath, PHP_URL_QUERY)) {
 			$message["returnQuery"] = $returnQuery;
 		}

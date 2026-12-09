@@ -19,6 +19,7 @@ class LoginUriTest extends TestCase {
 			->method("generateRequestCipher")
 			->with(http_build_query([
 				"action" => "login",
+				"sessionManagement" => "2",
 				"returnQuery" => "filter=active&page=2",
 			]))
 			->willReturn($cipher);

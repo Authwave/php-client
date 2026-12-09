@@ -57,6 +57,8 @@ else {
 
 Load the autoloader before starting the session, and construct `Authenticator` before sending output. Its constructor processes returning authentication responses and can redirect immediately. Run the same setup on every route that can receive a login response.
 
+`Authenticator` throws `Authwave\InvalidClientKeyException` immediately if the client key is blank or malformed. Supply the complete deployment key, including the deployment identifier and 32-byte secret. This checks the key's structure locally; the provider still verifies the deployment. Exception messages never include the supplied key.
+
 `getAuthUser()` provides the read-only `id` and `email` properties. Use the user ID to associate local records with an account, and keep permission checks in the application.
 
 The `onAuthenticated` callback runs when a new authentication completes, before the client removes the response parameter with a redirect. It does not run when a user is restored from the session. The callback is marked before invocation and is not retried automatically if it throws.
@@ -198,3 +200,34 @@ composer test
 The test script runs PHPUnit, PHPStan, PHP_CodeSniffer and PHPMD. To run the unit tests alone, use `composer phpunit`.
 
 For a local test provider, HTTP is supported for hosts ending in `.test`, such as `http://login.realtest.authwave.test:9090`. Configure local DNS or a hosts-file entry for the provider. This exception applies only to HTTP and the complete `.test` hostname suffix; `.authwave-test` and names such as `example.test.com` do not qualify. Other remote providers require HTTPS. Use test accounts on a trusted development network; the suffix does not encrypt traffic or guarantee that it stays on your machine.
+
+
+Session management
+------------------
+
+The provider sends maximum session lifetime, idle timeout and authentication time
+in the encrypted authentication response. `Authenticator` stores these settings
+and tracks activity in the application's own server-side session. Construct it
+on every protected request: session checks are local and make no HTTP requests
+to the provider. `0` disables the corresponding limit.
+
+Interactive requests update the local idle timer without extending the maximum
+lifetime. Pass `sessionActivity: \Authwave\SessionActivity::BACKGROUND` for polling
+and automated refreshes; these requests still check the deadlines but never
+extend idle time. Expiry clears local authentication. Your normal
+`if(!$authenticator->isLoggedIn()) { $authenticator->login(); }` flow then sends the
+user back to the provider for password/security-code authentication.
+
+The policy is a login-time snapshot. Changes in provider settings apply after
+reauthentication; the provider cannot immediately revoke an authenticated local
+session or observe subsequent activity. Its session list contains estimated
+records for these clients. Replayed authentication callbacks cannot refresh
+local idle timers or revive expired authentication. Local checks also work
+while the provider is unavailable; the provider is needed again to authenticate.
+
+The signed session-validation API is retained only for compatibility with older
+clients. The current `Authenticator` does not use it. Upgrading from provider-validated
+sessions requires a fresh login to obtain the timeout policy; cached managed
+sessions without that policy are not treated as unlimited. Applications may enforce
+additional local timeouts. Do not replace the authenticator with a separate
+long-lived login flag populated by an authentication callback.
