@@ -12,7 +12,7 @@ use GT\Cipher\Key;
 use GT\Cipher\Message\EncryptedMessage;
 use GT\Cipher\Message\PlainTextMessage;
 use GT\Http\Uri;
-use Gt\Logger\Log;
+use GT\Logger\Log;
 use GT\Session\SessionContainer;
 use Psr\Http\Message\UriInterface;
 
@@ -182,9 +182,7 @@ class Authenticator {
 			E_USER_DEPRECATED,
 		);
 
-		if(!isset($this->user)) {
-			throw new NotLoggedInException();
-		}
+		$this->getAuthUser();
 
 		return $this->user;
 	}
@@ -229,41 +227,18 @@ class Authenticator {
 
 	/** Reads the incoming HTTP notification before normal session restoration. */
 	private function completeUserChange():bool {
-		parse_str($this->currentUriPath->getQuery(), $query);
-
-		$queryKey = self::NEW_USER_QUERY_PARAMETER;
-		$vectorKey = self::NEW_USER_IV_QUERY_PARAMETER;
-		$action = "user-created";
-
-		if(array_key_exists(self::DELETE_USER_QUERY_PARAMETER, $query)) {
-			if(array_key_exists(self::NEW_USER_QUERY_PARAMETER, $query)) {
-				throw new InvalidUserDataSerializationException("Ambiguous user change notification.");
-			}
-
-			$queryKey = self::DELETE_USER_QUERY_PARAMETER;
-			$vectorKey = self::DELETE_USER_IV_QUERY_PARAMETER;
-			$action = "user-deleted";
-		}
-
-		if(!array_key_exists($queryKey, $query)) {
+		$notification = UserChangeNotification::fromQuery($this->currentUriPath->getQuery(), $this->clientKey);
+		if($notification === null) {
 			return false;
 		}
 
-		$cipher = $query[$queryKey];
-		$vector = $query[$vectorKey] ?? null;
-
-		if(!is_string($cipher) || !is_string($vector)) {
-			throw new InvalidUserDataSerializationException("User change notifications require cipher and IV strings.");
-		}
-
-		$token = new Token($this->clientKey->secret);
-		$data = $token->decodeUserChange($cipher, $vector, $this->clientKey->deploymentId, $action);
+		$data = $notification->user;
 		$this->currentUriPath = (new Uri((string)$this->currentUriPath))
-			->withoutQueryValue($queryKey)
-			->withoutQueryValue($vectorKey);
+			->withoutQueryValue($notification->queryKey)
+			->withoutQueryValue($notification->vectorKey);
 
-		if($action === "user-deleted") {
-			$this->invokeDeletionCallback($data);
+		if($notification->action === "user-deleted") {
+			$notification->invokeDeletionCallback($this->onDeleted);
 		}
 		else {
 			$this->user = new User($data->id, $data->email);
@@ -273,14 +248,6 @@ class Authenticator {
 		header(self::USER_CHANGE_ACKNOWLEDGEMENT_HEADER . ": received");
 
 		return true;
-	}
-
-	private function invokeDeletionCallback(AuthUser $user):void {
-		if($this->onDeleted === null) {
-			throw new AuthwaveException("Configure onDeleted to handle user deletion.");
-		}
-
-		($this->onDeleted)($user);
 	}
 
 	private function validSession():bool {
