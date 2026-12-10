@@ -25,11 +25,15 @@ abstract class BaseProviderUri extends Uri {
 			->withHost($host)
 			->withPort($port);
 
+		$normalisedHost = strtolower(rtrim($uri->getHost(), "."));
 		$isTestHttp = $uri->getScheme() === "http"
-			&& str_ends_with(strtolower(rtrim($uri->getHost(), ".")), ".test");
+			&& str_ends_with($normalisedHost, ".test");
+		$isLocalhostHttp = $uri->getScheme() === "http"
+			&& str_ends_with($normalisedHost, ".localhost");
 		if($uri->getHost() !== "localhost"
 		&& $uri->getHost() !== "127.0.0.127"
 		&& !$isTestHttp
+		&& !$isLocalhostHttp
 		&& $uri->getScheme() !== "https") {
 			throw new InsecureProtocolException($uri->getScheme());
 		}
