@@ -216,9 +216,7 @@ class Authenticator {
 			return $this->currentUriPath->withQuery(substr($redirectTo, 1));
 		}
 
-		return is_string($redirectTo)
-			? new Uri($redirectTo)
-			: $redirectTo;
+		return new Uri((string)$redirectTo);
 	}
 
 	public function getAdminUri():UriInterface {
@@ -262,8 +260,12 @@ class Authenticator {
 	private function completeAuth():void {
 		$queryData = $this->getQueryData();
 
-		if(!$queryData) {
+		if(is_null($queryData)) {
 			return;
+		}
+
+		if(base64_decode($queryData, true) === false) {
+			throw new ResponseCipherDecryptionException("Invalid response cipher encoding.");
 		}
 
 		if(!isset($this->sessionData)) {
@@ -279,7 +281,9 @@ class Authenticator {
 
 		$token = $this->sessionData->getToken();
 		$returnQuery = $this->sessionData->getReturnQuery();
-		$userData = $this->decodeUserData($queryData, $token);
+		$encrypted = new EncryptedMessage($queryData, $token->getSecretIv());
+		$decrypted = $encrypted->decrypt(new Key($this->clientKey->secret));
+		$userData = UserResponseData::fromJson((string)$decrypted);
 		$wasInvoked = $this->sessionData->hasInvokedAuthenticationCallback();
 		$this->sessionData = new SessionData($token, $userData, $returnQuery);
 		if(!$this->validSession()) {
@@ -316,34 +320,21 @@ class Authenticator {
 		);
 	}
 
-	private function decodeUserData(string $queryData, Token $token):UserResponseData {
-		$secretSessionIv = $token->getSecretIv();
-		$encrypted = new EncryptedMessage($queryData, $secretSessionIv);
-		$key = new Key($this->clientKey->secret);
-		$decrypted = $encrypted->decrypt($key);
-		$data = json_decode($decrypted);
-
-		return new UserResponseData(
-			$data->{"id"},
-			$data->{"email"},
-			sessionId: $data->sessionId ?? null,
-			expiresAt: $data->expiresAt ?? null,
-			maximumLifetimeMinutes: $data->maximumLifetimeMinutes ?? 0,
-			idleTimeoutMinutes: $data->idleTimeoutMinutes ?? 0,
-			authenticatedAt: $data->authenticatedAt ?? 0,
-		);
-	}
-
 	private function getQueryData():?string {
 		$queryString = $this->currentUriPath->getQuery();
 		$queryParts = [];
 		parse_str($queryString, $queryParts);
-		if(empty($queryParts[self::RESPONSE_QUERY_PARAMETER])) {
+		if(!array_key_exists(self::RESPONSE_QUERY_PARAMETER, $queryParts)) {
 			return null;
 		}
 
+		$value = $queryParts[self::RESPONSE_QUERY_PARAMETER];
+		if(!is_string($value) || $value === "") {
+			throw new ResponseCipherDecryptionException("Expected a non-empty response cipher string.");
+		}
+
 		return strtr(
-			$queryParts[self::RESPONSE_QUERY_PARAMETER],
+			$value,
 			" ",
 			"+",
 		);

@@ -494,7 +494,7 @@ class AuthenticatorTest extends TestCase {
 		$keyBytes = str_repeat("0", SODIUM_CRYPTO_SECRETBOX_KEYBYTES);
 		$ivBytes = str_repeat("1", SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
 		$plainTextMessage = json_encode([
-			"id" => 123,
+			"id" => "123",
 			"email" => "person@example.com",
 		]);
 		$encryptedMessage = sodium_crypto_secretbox(
@@ -647,7 +647,17 @@ class AuthenticatorTest extends TestCase {
 		$sut->login($token);
 	}
 
-	public function testLogout_usesLogoutUri() {
+	public function testGetUuidThrowsExceptionWhenNotLoggedIn() {
+		$_SESSION = [];
+		$sut = new Authenticator(
+			"deployment_" . str_repeat("s", 32),
+			"/"
+		);
+		self::expectException(NotLoggedInException::class);
+		$sut->getAuthUser()->id;
+	}
+
+	public function testLogoutCallsLogoutUri() {
 		$sessionData = self::createMock(SessionData::class);
 		$sessionData->method("validateActivity")->willReturn(true);
 		$_SESSION = [

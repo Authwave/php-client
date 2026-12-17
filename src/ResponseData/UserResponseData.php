@@ -29,6 +29,26 @@ class UserResponseData extends BaseResponseData {
 		parent::__construct($message);
 	}
 
+	public static function fromJson(string $json):self {
+		$data = json_decode($json);
+		if(!is_object($data) || !isset($data->email) || !is_string($data->email)) {
+			throw new InvalidUserDataSerializationException();
+		}
+		$id = $data->uuid ?? $data->id ?? null;
+		if(!is_string($id)) {
+			throw new InvalidUserDataSerializationException();
+		}
+		return new self(
+			$id,
+			$data->email,
+			sessionId: $data->sessionId ?? null,
+			expiresAt: $data->expiresAt ?? null,
+			maximumLifetimeMinutes: $data->maximumLifetimeMinutes ?? 0,
+			idleTimeoutMinutes: $data->idleTimeoutMinutes ?? 0,
+			authenticatedAt: $data->authenticatedAt ?? 0,
+		);
+	}
+
 	public function getId():string {
 		return $this->uuid;
 	}
