@@ -87,7 +87,8 @@ class InputValidationTest extends TestCase {
 		$_SESSION = [SessionData::class => new SessionData($token)];
 		$auth = new Authenticator("deployment_" . $key,
 			"/?AUTHWAVE_RESPONSE_DATA=" . urlencode($cipher),
-			redirectHandler: self::createStub(RedirectHandler::class));
+			redirectHandler: self::createStub(RedirectHandler::class),
+			regenerateSession: static function():void {});
 		self::assertSame("user-id", $auth->getAuthUser()->id);
 		self::assertSame("user-id", $token->decode($cipher)->getId());
 	}

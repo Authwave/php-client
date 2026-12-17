@@ -84,7 +84,8 @@ class AuthenticatorTest extends TestCase {
 		$redirect = $this->createStub(RedirectHandler::class);
 		$sut = new Authenticator("deployment_" . $secret,
 			"/?" . http_build_query(["AUTHWAVE_RESPONSE_DATA" => (string)$cipher]),
-			authwaveHost: "http://127.0.0.1:1", session: $session, redirectHandler: $redirect);
+			authwaveHost: "http://127.0.0.1:1", session: $session, redirectHandler: $redirect,
+			regenerateSession: static function():void {});
 		self::assertTrue($sut->isLoggedIn());
 		self::assertSame(300, $state->getData()->idleTimeoutMinutes);
 		$restored = new Authenticator("deployment_" . $secret, "/", authwaveHost: "http://127.0.0.1:1", session: $session);
@@ -538,6 +539,7 @@ class AuthenticatorTest extends TestCase {
 			LoginUri::DEFAULT_BASE_REMOTE_URI,
 			null,
 			$redirectHandler,
+			regenerateSession: static function():void {},
 			onAuthenticated: function(AuthUser $user) use (&$authenticatedUser):void {
 				$authenticatedUser = $user;
 			},
@@ -589,6 +591,7 @@ class AuthenticatorTest extends TestCase {
 				$currentUri,
 				redirectHandler: self::createStub(RedirectHandler::class),
 				onAuthenticated: $callback,
+				regenerateSession: static function():void {},
 			);
 			self::fail("Expected the application callback to throw");
 		}
@@ -605,6 +608,7 @@ class AuthenticatorTest extends TestCase {
 			$currentUri,
 			redirectHandler: $redirectHandler,
 			onAuthenticated: $callback,
+			regenerateSession: static function():void {},
 		);
 
 		self::assertSame(1, $callbackCount);
@@ -755,6 +759,7 @@ class AuthenticatorTest extends TestCase {
 			"deployment_" . str_repeat("s", 32),
 			"/current?filter=active",
 			redirectHandler: $redirectHandler,
+			regenerateSession: static function():void {},
 		);
 
 		$sut->fakeLogin("user-id", redirectTo: "/destination");

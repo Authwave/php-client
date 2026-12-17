@@ -57,6 +57,8 @@ else {
 
 Load the autoloader before starting the session, and construct `Authenticator` before sending output. Its constructor processes returning authentication responses and can redirect immediately. Run the same setup on every route that can receive a login response.
 
+Successful authentication regenerates the native session ID before storing the user and removes the old session. Unrelated session data is preserved. With a custom session container, pass a `regenerateSession` callback which replaces the ID, invalidates the old session and preserves the current data. If rotation fails, throw an exception so authentication stops. Ordinary session restoration does not rotate the ID.
+
 `Authenticator` throws `Authwave\InvalidClientKeyException` immediately if the client key is blank or malformed. Supply the complete deployment key, including the deployment identifier and 32-byte secret. This checks the key's structure locally; the provider still verifies the deployment. Exception messages never include the supplied key.
 
 `getAuthUser()` provides the read-only `id` and `email` properties. Use the user ID to associate local records with an account, and keep permission checks in the application.

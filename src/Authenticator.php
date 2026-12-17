@@ -34,6 +34,7 @@ class Authenticator {
 	private UriInterface $currentUriPath;
 	private ?UriInterface $returnUri = null;
 	private readonly ?Closure $onAuthenticated;
+	private readonly SessionRegenerator $regenerateSession;
 	private readonly ?Closure $onDeleted;
 	private readonly ClientKey $clientKey;
 
@@ -46,8 +47,10 @@ class Authenticator {
 		?callable $onAuthenticated = null,
 		?callable $onDeleted = null,
 		private readonly SessionActivity $sessionActivity = SessionActivity::INTERACTIVE,
+		?callable $regenerateSession = null,
 	) {
 		$this->clientKey = new ClientKey($clientKey);
+		$this->regenerateSession = new SessionRegenerator($regenerateSession);
 
 		$this->onAuthenticated = is_null($onAuthenticated)
 			? null
@@ -138,6 +141,7 @@ class Authenticator {
 	public function fakeLogin(string $userId, ?string $email = null, string $redirectTo = "/"):void {
 		$secretIv = new InitVector();
 		$token = new Token($this->clientKey->secret, $secretIv);
+		($this->regenerateSession)($this->session);
 		$sessionData = new SessionData($token);
 		$this->session->set(SessionData::class, $sessionData);
 
@@ -292,6 +296,7 @@ class Authenticator {
 			return;
 		}
 
+		($this->regenerateSession)($this->session);
 		$this->user = new User(
 			$userData->getId(),
 			$userData->getEmail(),
