@@ -3,8 +3,8 @@ namespace Authwave\Test\ProviderUri;
 
 use Authwave\ProviderUri\LoginUri;
 use Authwave\Token;
-use Gt\Cipher\CipherText;
-use Gt\Cipher\InitVector;
+use GT\Cipher\CipherText;
+use GT\Cipher\InitVector;
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\UriInterface;
@@ -19,6 +19,7 @@ class LoginUriTest extends TestCase {
 			->method("generateRequestCipher")
 			->with(http_build_query([
 				"action" => "login",
+				"sessionManagement" => "2",
 				"returnQuery" => "filter=active&page=2",
 			]))
 			->willReturn($cipher);
